@@ -47,7 +47,7 @@ export function drawGame(ctx, world, screen, opts) {
   drawPlayfield(ctx, world, camera, time);
   drawHud(ctx, world, opts);
   drawPanel(ctx, world, time, opts);
-  if (world.banner && screen === 'playing') drawBanner(ctx, world);
+  if (world.banner && screen === 'playing') drawBanner(ctx, world, camera);
   if (screen === 'title') drawTitle(ctx, world, time, opts);
   if (screen === 'paused') drawPaused(ctx, world);
   if (screen === 'won' || screen === 'lost') drawEnd(ctx, world, screen, time);
@@ -77,8 +77,8 @@ function drawPlayfield(ctx, world, camera, time) {
       const trail = world.trail.get(`${x},${y}`);
       let fill = (x + y) % 2 === 0 ? PALETTE.floorA : PALETTE.floorB;
       if (trail && trail.state === 'ash') fill = PALETTE.ash;
-      if (trail && trail.state === 'warm') fill = '#3a2a1c';
-      if (trail && trail.state === 'burning') fill = '#5a2408';
+      if (trail && trail.state === 'warm') fill = '#2c2016';
+      if (trail && trail.state === 'burning') fill = '#8a3408';
       ctx.fillStyle = fill;
       ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
       ctx.fillStyle = 'rgba(255,255,255,0.045)';
@@ -130,35 +130,133 @@ function drawPlayfield(ctx, world, camera, time) {
     ctx.fillRect(play.x, play.y, play.w, play.h);
   }
   ctx.restore();
+  drawFireAfterDark(ctx, world, camera, time);
   ctx.strokeStyle = PALETTE.panelEdge;
   ctx.lineWidth = 2;
   roundRect(ctx, play.x, play.y, play.w, play.h, 14);
   ctx.stroke();
 }
 
+// One layered flame tongue: red body, orange mid, yellow core, white
+// heart. Big and high-contrast so a burning cell reads as FIRE even
+// shrunk to thumbnail size, unlike the brown cell it replaced.
+function drawFlame(ctx, cx, baseY, w, h, sway) {
+  const layers = [
+    ['#e63c0e', 1, 1],
+    ['#ff7a1f', 0.72, 0.78],
+    ['#ffd23f', 0.46, 0.55],
+    ['#fff6d8', 0.24, 0.34],
+  ];
+  for (const [color, wf, hf] of layers) {
+    const lw = (w * wf) / 2;
+    const lh = h * hf;
+    const tipX = cx + sway * wf;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(tipX, baseY - lh);
+    ctx.quadraticCurveTo(cx + lw, baseY - lh * 0.42, cx + lw * 0.82, baseY);
+    ctx.quadraticCurveTo(cx, baseY + 4, cx - lw * 0.82, baseY);
+    ctx.quadraticCurveTo(cx - lw, baseY - lh * 0.42, tipX, baseY - lh);
+    ctx.fill();
+  }
+}
+
 function drawSmoulder(ctx, x, y, time) {
+  // Smouldering is NOT fire yet: charcoal floor, glowing cracks and
+  // ember dots, no flame shape. The contrast with drawBurningCell is
+  // the warning that this cell is about to ignite.
   const c = cellCenter({ x, y });
   const pulse = 0.5 + 0.5 * Math.sin(time * 5 + x * 1.7 + y);
-  ctx.fillStyle = `rgba(255,122,47,${0.25 + pulse * 0.3})`;
+  ctx.strokeStyle = `rgba(255,106,31,${0.35 + pulse * 0.4})`;
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.arc(c.x, c.y, 7 + pulse * 4, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.moveTo(c.x - 14, c.y + 8);
+  ctx.lineTo(c.x - 4, c.y + 1);
+  ctx.lineTo(c.x + 5, c.y + 7);
+  ctx.lineTo(c.x + 14, c.y - 1);
+  ctx.moveTo(c.x - 4, c.y + 1);
+  ctx.lineTo(c.x - 1, c.y - 10);
+  ctx.stroke();
+  for (let i = 0; i < 4; i++) {
+    const ex = c.x + (hash01(x, y, i + 31) - 0.5) * 28;
+    const ey = c.y + (hash01(y, x, i + 41) - 0.5) * 24;
+    ctx.fillStyle = `rgba(255,${140 + Math.floor(pulse * 60)},47,${0.55 + pulse * 0.4})`;
+    ctx.beginPath();
+    ctx.arc(ex, ey, 2.2 + pulse * 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 function drawBurningCell(ctx, x, y, time) {
   const c = cellCenter({ x, y });
-  for (let i = 0; i < 5; i++) {
-    const fx = c.x + (hash01(x, y, i + 20) - 0.5) * 30;
-    const fy = c.y + 12 - ((time * 26 + i * 9 + hash01(y, x, i) * 14) % 30);
-    const size = 9 - ((time * 26 + i * 9) % 30) * 0.18;
-    ctx.fillStyle = i % 2 ? 'rgba(255,122,47,0.85)' : 'rgba(255,210,63,0.9)';
+  const flicker = Math.sin(time * 11 + x * 2.3 + y * 1.7) * 3;
+  // Hot floor glow under the flames.
+  const glow = ctx.createRadialGradient(c.x, c.y + 6, 2, c.x, c.y + 6, 30);
+  glow.addColorStop(0, 'rgba(255,150,40,0.75)');
+  glow.addColorStop(1, 'rgba(255,80,20,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(c.x, c.y + 6, 30, 0, Math.PI * 2);
+  ctx.fill();
+  // Two side tongues behind one big central flame.
+  drawFlame(ctx, c.x - 13, c.y + 15, 17, 26 + flicker, -flicker * 0.7);
+  drawFlame(ctx, c.x + 13, c.y + 15, 17, 29 - flicker, flicker * 0.7);
+  drawFlame(ctx, c.x, c.y + 16, 30, 42 + flicker * 1.4, flicker);
+  // Rising sparks.
+  for (let i = 0; i < 4; i++) {
+    const rise = (time * 30 + i * 11 + hash01(x, y, i + 20) * 16) % 34;
+    const sx = c.x + (hash01(y, x, i + 50) - 0.5) * 26 + Math.sin(time * 6 + i) * 2;
+    ctx.fillStyle = `rgba(255,210,63,${0.9 - rise / 40})`;
     ctx.beginPath();
-    ctx.moveTo(fx, fy - size);
-    ctx.quadraticCurveTo(fx + size * 0.7, fy, fx, fy + size * 0.6);
-    ctx.quadraticCurveTo(fx - size * 0.7, fy, fx, fy - size);
+    ctx.arc(sx, c.y + 10 - rise, 2, 0, Math.PI * 2);
     ctx.fill();
   }
-  text(ctx, 'FIRE', c.x, c.y + 17, 10, '#ffb347', 'center', 800);
+  ctx.fillStyle = 'rgba(40,10,2,0.78)';
+  roundRect(ctx, c.x - 17, c.y + 13, 34, 13, 6);
+  ctx.fill();
+  text(ctx, 'FIRE', c.x, c.y + 20, 10, '#ffd23f', 'center', 900);
+}
+
+// Fire makes its own light: burning and smouldering cells are redrawn
+// over the lantern darkness, so a burning trail stays readable as fire
+// across the maze instead of sinking into brown shadow. Kept smaller
+// than the exit archway so the emerald doorway stays the focal point.
+function drawFireAfterDark(ctx, world, camera, time) {
+  const { play } = VIEW;
+  ctx.save();
+  roundRect(ctx, play.x, play.y, play.w, play.h, 14);
+  ctx.clip();
+  for (const [key, trail] of world.trail) {
+    if (trail.state !== 'burning' && trail.state !== 'warm') continue;
+    const [cx, cy] = key.split(',').map(Number);
+    const c = cellCenter({ x: cx, y: cy });
+    const sx = play.x + c.x - camera.x;
+    const sy = play.y + c.y - camera.y;
+    if (sx < play.x - CELL || sx > play.x + play.w + CELL
+      || sy < play.y - CELL || sy > play.y + play.h + CELL) continue;
+    if (trail.state === 'warm') {
+      const pulse = 0.5 + 0.5 * Math.sin(time * 5 + cx * 1.7 + cy);
+      ctx.fillStyle = `rgba(255,122,47,${0.35 + pulse * 0.35})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy + 2, 4.5 + pulse * 2, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    const glow = ctx.createRadialGradient(sx, sy + 4, 2, sx, sy + 4, 40);
+    glow.addColorStop(0, 'rgba(255,140,35,0.5)');
+    glow.addColorStop(1, 'rgba(255,80,20,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(sx, sy + 4, 40, 0, Math.PI * 2);
+    ctx.fill();
+    const onPlayer = world.player.cell.x === cx && world.player.cell.y === cy;
+    if (!onPlayer) {
+      const flicker = Math.sin(time * 11 + cx * 2.3 + cy * 1.7) * 2.4;
+      drawFlame(ctx, sx, sy + 15, 26, 37 + flicker * 1.3, flicker);
+    }
+  }
+  ctx.restore();
 }
 
 function drawChalkMark(ctx, x, y) {
@@ -613,25 +711,44 @@ function drawParticles(ctx, world) {
   ctx.globalAlpha = 1;
 }
 
-function drawBanner(ctx, world) {
+function drawBanner(ctx, world, camera) {
   const banner = world.banner;
   const alpha = banner.total > 10 ? 1
     : Math.min(1, banner.t / 0.4, (banner.total - banner.t) / 0.25 + 0.2);
   const { play } = VIEW;
+  // Slim banner that dodges the action: it sits at the bottom when the
+  // player, exit or a wisp is in the upper half of the playfield, and
+  // at the top otherwise, so it never blankets the strip of maze the
+  // player is reading. Still big type, readable at a glance.
+  const focusY = [
+    play.y + world.player.y - camera.y,
+    play.y + cellCenter(world.maze.exit).y - camera.y,
+    ...world.wisps.map((wisp) => play.y + wisp.y - camera.y),
+  ].filter((y) => y > play.y - 20 && y < play.y + play.h + 20);
+  const topCrowd = focusY.filter((y) => y < play.y + play.h * 0.42).length;
+  const bottomCrowd = focusY.filter((y) => y > play.y + play.h * 0.58).length;
+  const atBottom = topCrowd >= bottomCrowd;
+  const w = 560;
+  const h = 50;
+  const x = play.x + (play.w - w) / 2;
+  const y = atBottom ? play.y + play.h - h - 10 : play.y + 10;
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-  const w = 620;
-  const x = play.x + (play.w - w) / 2;
-  const y = play.y + 16;
-  ctx.fillStyle = 'rgba(5,20,27,0.88)';
-  roundRect(ctx, x, y, w, 64, 12);
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  roundRect(ctx, x + 3, y + 4, w, h, 11);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(5,20,27,0.8)';
+  roundRect(ctx, x, y, w, h, 11);
   ctx.fill();
   ctx.strokeStyle = PALETTE.amber;
   ctx.lineWidth = 2;
-  roundRect(ctx, x, y, w, 64, 12);
+  roundRect(ctx, x, y, w, h, 11);
   ctx.stroke();
-  text(ctx, banner.title, x + w / 2, y + 22, 24, PALETTE.amber, 'center', 900);
-  text(ctx, banner.sub, x + w / 2, y + 47, 15, PALETTE.ink, 'center', 600);
+  ctx.fillStyle = PALETTE.amber;
+  roundRect(ctx, x, y + 8, 6, h - 16, 3);
+  ctx.fill();
+  text(ctx, banner.title, x + w / 2, y + 17, 22, PALETTE.amber, 'center', 900);
+  text(ctx, banner.sub, x + w / 2, y + 37, 14, PALETTE.ink, 'center', 600);
   ctx.restore();
 }
 
@@ -773,11 +890,17 @@ function drawMinimap(ctx, world, time, x, y, w, h) {
       if (!explored(cx, cy)) continue;
       const trail = world.trail.get(`${cx},${cy}`);
       let fill = PALETTE.floorExplored;
-      if (trail && trail.state === 'burning') fill = PALETTE.ember;
-      else if (trail && trail.state === 'warm') fill = '#7a4a1e';
+      if (trail && trail.state === 'burning') fill = '#ff5a14';
+      else if (trail && trail.state === 'warm') fill = '#8a4a1e';
       else if (trail && trail.state === 'ash') fill = '#3a352f';
       ctx.fillStyle = fill;
       ctx.fillRect(ox + cx * cell, oy + cy * cell, cell, cell);
+      if (trail && trail.state === 'burning') {
+        // Yellow-hot core so map fire reads at a few pixels across.
+        ctx.fillStyle = PALETTE.emberHot;
+        const core = Math.max(2, cell * 0.42);
+        ctx.fillRect(ox + (cx + 0.5) * cell - core / 2, oy + (cy + 0.5) * cell - core / 2, core, core);
+      }
       if (world.chalkMarks.has(`${cx},${cy}`)) {
         ctx.fillStyle = PALETTE.chalk;
         ctx.fillRect(ox + cx * cell + cell * 0.3, oy + cy * cell + cell * 0.3, cell * 0.4, cell * 0.4);
@@ -853,7 +976,8 @@ function drawMinimap(ctx, world, time, x, y, w, h) {
 }
 
 function drawTitle(ctx, world, time, opts) {
-  ctx.fillStyle = 'rgba(3,12,17,0.84)';
+  // Near-opaque: the HUD and maze behind must not compete with the title.
+  ctx.fillStyle = 'rgba(3,12,17,0.94)';
   ctx.fillRect(0, 0, VIEW.width, VIEW.height);
   // Ember motes drifting up.
   for (let i = 0; i < 46; i++) {
@@ -925,7 +1049,8 @@ function drawPaused(ctx, world) {
 
 function drawEnd(ctx, world, screen, time) {
   const won = screen === 'won';
-  ctx.fillStyle = won ? 'rgba(3,20,14,0.82)' : 'rgba(20,5,5,0.84)';
+  // Near-opaque: grade and stats dominate, ghost HUD stays ghosted.
+  ctx.fillStyle = won ? 'rgba(3,20,14,0.94)' : 'rgba(20,5,5,0.95)';
   ctx.fillRect(0, 0, VIEW.width, VIEW.height);
   const stats = world.stats();
   text(ctx, won ? 'YOU OUTRAN THE FIRE' : 'THE MAZE KEEPS YOU', VIEW.width / 2, 104, 58, won ? PALETTE.emerald : PALETTE.red, 'center', 900);
